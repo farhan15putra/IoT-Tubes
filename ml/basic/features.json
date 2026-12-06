@@ -1,0 +1,16 @@
+{
+  "features": [
+    "gas_delta",
+    "gas_slope_per_hour",
+    "temp_food_c",
+    "temp_air_c",
+    "temp_diff",
+    "humidity_pct",
+    "minutes_in_danger_zone",
+    "minutes_since_cooked",
+    "food_type_ayam",
+    "food_type_nasi",
+    "food_type_sayur"
+  ],
+  "configuration": "without_tvoc"
+}

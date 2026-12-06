@@ -1,0 +1,34 @@
+﻿# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+*.egg
+.venv/
+env/
+venv/
+
+# Data besar (generate ulang)
+data/synthetic.csv
+
+# Model binari
+model.pkl
+models/model.pkl
+models/meta.json
+
+# Output notebook
+.ipynb_checkpoints/
+
+# Pytest
+.pytest_cache/
+.coverage
+
+# OS
+.DS_Store
+Thumbs.db
+
+# ML outputs
+ML/data/synthetic.csv
+ML/model.pkl
+ML/features.json
+ML/reports/*.csv
+!ML/reports/*.png
