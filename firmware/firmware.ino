@@ -4,6 +4,7 @@
 #include <DallasTemperature.h>
 #include <DHT.h>
 #include <WiFi.h>
+#include <ArduinoOTA.h>
 #include <PubSubClient.h>
 #include <ArduinoJson.h>
 
@@ -19,7 +20,7 @@
 #define PIN_LED_G   26
 #define PIN_LED_Y   27
 #define PIN_LED_R   14
-#define PIN_BTN     12   
+#define PIN_BTN     12
 
 #define DHTTYPE DHT11       // Ubah ke DHT22 jika memakai DHT22
 
@@ -41,15 +42,17 @@ const int BATAS_BASI    = 400;
 // >>> GANTI SESUAI JARINGAN & SERVER KAMU <<<
 const char* WIFI_SSID       = "NAMA_WIFI_KAMU";        // SSID WiFi 2.4 GHz (ESP32 tidak support 5 GHz)
 const char* WIFI_PASSWORD   = "PASSWORD_WIFI_KAMU";    // Password WiFi
+const char* OTA_PASSWORD    = "GANTI_PASSWORD_OTA";   // Ganti sebelum flash pertama
 
 const char* MQTT_BROKER     = "IP_ATAU_HOST_BROKER";   // Contoh: "192.168.1.100" atau "broker.hivemq.com"
 const int   MQTT_PORT       = 1883;                    // Port MQTT standar (1883 non-TLS, 8883 TLS)
 const char* MQTT_USERNAME   = "";                      // Kosongkan jika broker tidak butuh auth
 const char* MQTT_PASSWORD   = "";                      // Kosongkan jika broker tidak butuh auth
 
-// Topik MQTT (ubah prefix jika perlu, jangan ubah struktur %s placeholder)
-const char* MQTT_TOPIC_TELEMETRY = "mbg/%s/telemetry";     // %s = device_id
-const char* MQTT_TOPIC_STATUS    = "mbg/%s/status";        // %s = device_id
+// Topik MQTT (flat topics sesuai spec tim dashboard)
+const char* MQTT_TOPIC_SENSOR    = "mbg/sensor";           // Data sensor mentah
+const char* MQTT_TOPIC_ML_RESULT = "mbg/hasil-ml";         // Hasil klasifikasi ML
+const char* MQTT_TOPIC_STATUS    = "mbg/%s/status";        // %s = device_id (heartbeat)
 const char* MQTT_TOPIC_COMMAND   = "mbg/%s/command";       // %s = device_id (subscribe)
 
 // Identitas Device (HARUS UNIK PER DEVICE)
@@ -98,7 +101,8 @@ int halamanLCD = 0;
 WiFiClient wifiClient;
 PubSubClient mqttClient(wifiClient);
 
-char mqttTopicTelemetry[64];
+char mqttTopicTelemetry[64];       // mbg/sensor
+char mqttTopicMLResult[64];        // mbg/hasil-ml
 char mqttTopicStatus[64];
 char mqttTopicCommand[64];
 
@@ -106,6 +110,7 @@ unsigned long lastWifiReconnect   = 0;
 unsigned long lastMqttReconnect   = 0;
 unsigned long lastTelemetryPublish = 0;
 bool mqttConnected = false;
+bool otaInitialized = false;
 
 // Variabel Data Sensor Live & Hasil Sampling
 float liveDS = 0.0;
@@ -327,9 +332,11 @@ void bacaSensorLive() {
 // 5. FUNGSI WIFI & MQTT
 // ==========================================
 void setupMQTTTopics() {
-  snprintf(mqttTopicTelemetry, sizeof(mqttTopicTelemetry), MQTT_TOPIC_TELEMETRY, DEVICE_ID);
-  snprintf(mqttTopicStatus, sizeof(mqttTopicStatus), MQTT_TOPIC_STATUS, DEVICE_ID);
+  // Flat topics (tidak pakai device_id di topic)
+  strncpy(mqttTopicTelemetry, MQTT_TOPIC_SENSOR, sizeof(mqttTopicTelemetry));
+  strncpy(mqttTopicMLResult, MQTT_TOPIC_ML_RESULT, sizeof(mqttTopicMLResult));
   snprintf(mqttTopicCommand, sizeof(mqttTopicCommand), MQTT_TOPIC_COMMAND, DEVICE_ID);
+  snprintf(mqttTopicStatus, sizeof(mqttTopicStatus), MQTT_TOPIC_STATUS, DEVICE_ID);
 }
 
 void mqttCallback(char* topic, byte* payload, unsigned int length) {
@@ -339,58 +346,59 @@ void mqttCallback(char* topic, byte* payload, unsigned int length) {
   Serial.print("]: ");
   for (unsigned int i = 0; i < length; i++) Serial.print((char)payload[i]);
   Serial.println();
-  
+
   // Contoh: {"command": "reset"} -> reset ke IDLE
   // Bisa diperluangkan untuk start_sampling, calibrate, dll.
 }
 
 bool connectWiFi() {
   if (WiFi.status() == WL_CONNECTED) return true;
-  
+
   Serial.print("Menghubungkan ke WiFi: ");
   Serial.println(WIFI_SSID);
-  
+
   WiFi.mode(WIFI_STA);
   WiFi.begin(WIFI_SSID, WIFI_PASSWORD);
-  
+
   unsigned long start = millis();
   while (WiFi.status() != WL_CONNECTED && millis() - start < 15000) {
     delay(500);
     Serial.print(".");
   }
-  
+
   if (WiFi.status() == WL_CONNECTED) {
+    otaInitialized = false;
     Serial.println();
     Serial.print("WiFi terhubung! IP: ");
     Serial.println(WiFi.localIP());
     return true;
   }
-  
+
   Serial.println("\nWiFi gagal terhubung");
   return false;
 }
 
 bool connectMQTT() {
   if (mqttClient.connected()) return true;
-  
+
   if (!connectWiFi()) return false;
-  
+
   mqttClient.setServer(MQTT_BROKER, MQTT_PORT);
   mqttClient.setCallback(mqttCallback);
   mqttClient.setKeepAlive(MQTT_KEEPALIVE);
-  
+
   Serial.print("Menghubungkan ke MQTT: ");
   Serial.print(MQTT_BROKER);
   Serial.print(":");
   Serial.println(MQTT_PORT);
-  
+
   bool connected = false;
   if (strlen(MQTT_USERNAME) > 0) {
     connected = mqttClient.connect(DEVICE_ID, MQTT_USERNAME, MQTT_PASSWORD);
   } else {
     connected = mqttClient.connect(DEVICE_ID);
   }
-  
+
   if (connected) {
     Serial.println("MQTT terhubung!");
     mqttClient.subscribe(mqttTopicCommand);
@@ -398,7 +406,7 @@ bool connectMQTT() {
     mqttConnected = true;
     return true;
   }
-  
+
   Serial.print("MQTT gagal, rc=");
   Serial.println(mqttClient.state());
   mqttConnected = false;
@@ -414,49 +422,98 @@ void publishStatus(const char* status) {
   doc["wifi_rssi"] = WiFi.RSSI();
   doc["free_heap"] = ESP.getFreeHeap();
   doc["uptime_ms"] = millis();
-  
+
   char buffer[256];
   serializeJson(doc, buffer);
   mqttClient.publish(mqttTopicStatus, buffer, true); // retain = true
 }
 
-void publishTelemetry(int baseGas, int avgGas, int deltaGas, float suhu, float lembap, String statusLokal, String stateStr) {
+// ==========================================
+// PUBLISH KE mbg/sensor (data sensor mentah)
+// ==========================================
+void publishSensorData(int baseGas, int avgGas, int deltaGas, float suhu, float lembap, String stateStr) {
+  if (!mqttClient.connected()) return;
+
   StaticJsonDocument<384> doc;
   doc["device_id"] = DEVICE_ID;
-  doc["timestamp"] = millis();  // Gunakan NTP di production untuk timestamp absolut
+  doc["timestamp"] = millis();
   doc["session_state"] = stateStr;
   doc["gas_baseline"] = baseGas;
-  doc["gas_average"] = avgGas;
+  doc["gas_current"] = avgGas;
   doc["gas_delta"] = deltaGas;
-  doc["temp_food_c"] = suhu;      // DS18B20 (suhu makanan)
-  doc["temp_air_c"] = liveDHT_T;  // DHT11 (suhu udara)
-  doc["humidity_pct"] = lembap;   // DHT11
-  doc["status_lokal"] = statusLokal;
-  doc["status_raw"] = stateStr;
-  
+  doc["temp_food"] = suhu;
+  doc["temp_air"] = liveDHT_T;
+  doc["humidity"] = lembap;
+
   char buffer[384];
   serializeJson(doc, buffer);
-  
+
   if (mqttClient.publish(mqttTopicTelemetry, buffer)) {
-    Serial.println("Telemetry terkirim");
+    Serial.println("Sensor data terkirim ke mbg/sensor");
   } else {
-    Serial.println("Telemetry GAGAL terkirim");
+    Serial.println("Sensor data GAGAL terkirim");
   }
 }
 
-void kirimDataKeMQTT(int baseGas, int avgGas, int deltaGas, float suhu, float lembap, String statusLokal) {
-  // Fungsi wrapper yang dipanggil dari state machine
-  // Hanya kirim jika MQTT terhubung
+// ==========================================
+// PUBLISH KE mbg/hasil-ml (hasil klasifikasi)
+// ==========================================
+void publishMLResult(int baseGas, int avgGas, int deltaGas, float suhu, float lembap, String statusLokal, String stateStr) {
   if (!mqttClient.connected()) return;
-  
-  publishTelemetry(baseGas, avgGas, deltaGas, suhu, lembap, statusLokal, "sampling_done");
+
+  // Hitung probabilitas sederhana berdasarkan threshold (placeholder untuk ML asli)
+  float probAman = 0, probWaspada = 0, probBasi = 0;
+  if (statusLokal == "AMAN") { probAman = 0.90; probWaspada = 0.08; probBasi = 0.02; }
+  else if (statusLokal == "WASPADA") { probAman = 0.20; probWaspada = 0.70; probBasi = 0.10; }
+  else { probAman = 0.05; probWaspada = 0.25; probBasi = 0.70; }
+
+  // Danger minutes placeholder (butuh logika akumulasi + RTC di production)
+  int dangerMinutes = (statusLokal == "AMAN") ? 0 : (statusLokal == "WASPADA") ? 60 : 180;
+
+  StaticJsonDocument<512> doc;
+  doc["device_id"] = DEVICE_ID;
+  doc["timestamp"] = millis();
+  doc["session_state"] = stateStr;
+  doc["status"] = statusLokal;
+  doc["probabilities"]["aman"] = probAman;
+  doc["probabilities"]["waspada"] = probWaspada;
+  doc["probabilities"]["basi"] = probBasi;
+  doc["danger_minutes"] = dangerMinutes;
+  doc["food_type"] = "Tidak diketahui";      // Placeholder - butuh input user/command
+  doc["minutes_since_cooked"] = 0;           // Placeholder - butuh RTC/logika waktu masak
+  doc["gas_baseline"] = baseGas;
+  doc["gas_current"] = avgGas;
+  doc["gas_delta"] = deltaGas;
+  doc["temp_food"] = suhu;
+  doc["temp_air"] = liveDHT_T;
+  doc["humidity"] = lembap;
+
+  char buffer[512];
+  serializeJson(doc, buffer);
+
+  if (mqttClient.publish(mqttTopicMLResult, buffer)) {
+    Serial.println("ML Result terkirim ke mbg/hasil-ml");
+  } else {
+    Serial.println("ML Result GAGAL terkirim");
+  }
+}
+
+// ==========================================
+// WRAPPER: Kirim keduanya sekaligus
+// ==========================================
+void kirimDataKeMQTT(int baseGas, int avgGas, int deltaGas, float suhu, float lembap, String statusLokal, String stateStr) {
+  if (!mqttClient.connected()) return;
+
+  publishSensorData(baseGas, avgGas, deltaGas, suhu, lembap, stateStr);
+  publishMLResult(baseGas, avgGas, deltaGas, suhu, lembap, statusLokal, stateStr);
 }
 
 void handleWiFiMQTT() {
   unsigned long now = millis();
-  
+
   // Reconnect WiFi jika putus
   if (WiFi.status() != WL_CONNECTED) {
+    otaInitialized = false;
     if (now - lastWifiReconnect >= WIFI_RECONNECT_INTERVAL) {
       lastWifiReconnect = now;
       Serial.println("WiFi terputus, mencoba reconnect...");
@@ -464,7 +521,21 @@ void handleWiFiMQTT() {
     }
     return; // Skip MQTT jika WiFi belum nyambung
   }
-  
+
+  if (!otaInitialized) {
+    ArduinoOTA.setHostname(DEVICE_ID);
+    ArduinoOTA.setPassword(OTA_PASSWORD);
+    ArduinoOTA.onStart([]() { Serial.println("OTA mulai"); });
+    ArduinoOTA.onEnd([]() { Serial.println("OTA selesai"); });
+    ArduinoOTA.onError([](ota_error_t error) {
+      Serial.printf("OTA gagal, error[%u]\n", error);
+    });
+    ArduinoOTA.begin();
+    otaInitialized = true;
+    Serial.printf("OTA siap: %s.local\n", DEVICE_ID);
+  }
+  ArduinoOTA.handle();
+
   // Reconnect MQTT jika putus
   if (!mqttClient.connected()) {
     if (now - lastMqttReconnect >= MQTT_RECONNECT_INTERVAL) {
@@ -473,11 +544,11 @@ void handleWiFiMQTT() {
     }
     return;
   }
-  
+
   // Loop MQTT (handle incoming messages, keepalive)
   mqttClient.loop();
   mqttConnected = true;
-  
+
   // Publish periodic status (heartbeat) setiap 30 detik
   static unsigned long lastStatusPublish = 0;
   if (now - lastStatusPublish >= 30000) {
@@ -716,23 +787,23 @@ void loop() {
         totalSampleHum += liveDHT_H;
         jumlahSampleTerkumpul++;
       }
-      
-      // >>> Kirim telemetry periodik saat sampling (untuk real-time chart di dashboard) <<<
+
+      // >>> Kirim sensor data periodik saat sampling (untuk real-time chart di dashboard) <<<
       if (mqttClient.connected() && sekarang - lastTelemetryPublish >= MQTT_PUBLISH_INTERVAL) {
         lastTelemetryPublish = sekarang;
         int avgGasSementara = (jumlahSampleTerkumpul > 0) ? (totalSampleGas / jumlahSampleTerkumpul) : liveMQ;
         int deltaSementara = avgGasSementara - baselineGas;
         float suhuSementara = (jumlahSampleTerkumpul > 0) ? (totalSampleDS / jumlahSampleTerkumpul) : liveDS;
         float humSementara = (jumlahSampleTerkumpul > 0) ? (totalSampleHum / jumlahSampleTerkumpul) : liveDHT_H;
-        
-        publishTelemetry(baselineGas, avgGasSementara, deltaSementara, 
-                         suhuSementara, humSementara, "SAMPLING", getStateString(stateSekarang));
+
+        publishSensorData(baselineGas, avgGasSementara, deltaSementara,
+                          suhuSementara, humSementara, getStateString(stateSekarang));
       }
-      
+
       if (lewat >= DURASI_SAMPLE) {
         hitungHasil();
         kirimDataKeMQTT(baselineGas, baselineGas + hasilSelisihGas, hasilSelisihGas,
-                        hasilRataDS, hasilRataHum, statusKesegaran);
+                        hasilRataDS, hasilRataHum, statusKesegaran, getStateString(STATE_SAMPLE));
         masukState(STATE_CLEAN);
       }
       break;
@@ -742,10 +813,10 @@ void loop() {
       break;
 
     case STATE_HASIL:
-      // Kirim status final ke dashboard
+      // Kirim status final ke dashboard (sensor + ML result)
       if (mqttClient.connected() && stateAwal != STATE_HASIL) {
-        publishTelemetry(baselineGas, baselineGas + hasilSelisihGas, hasilSelisihGas,
-                         hasilRataDS, hasilRataHum, statusKesegaran, getStateString(stateSekarang));
+        kirimDataKeMQTT(baselineGas, baselineGas + hasilSelisihGas, hasilSelisihGas,
+                        hasilRataDS, hasilRataHum, statusKesegaran, getStateString(stateSekarang));
       }
       if (tombol) masukState(STATE_IDLE);
       break;
