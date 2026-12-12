@@ -2,6 +2,7 @@ import { useEffect, useId, useState, type PointerEvent, type ReactNode } from 'r
 import { Activity, ArrowDownToLine, ArrowUpRight, Check, ChevronDown, CircleHelp, Clock3, Cpu, Droplets, LayoutGrid, Moon, Radio, ShieldCheck, Sun, Thermometer, Wind, Wifi, WifiOff } from 'lucide-react'
 import { AnimatePresence, MotionConfig, motion, useReducedMotion } from 'framer-motion'
 import mqtt from 'mqtt'
+import { brokerOptions, brokerUrl } from './mqtt-config'
 import { applyMessage, emptyDevice, filterHistory, parseMessage, type Device } from './telemetry'
 import './App.css'
 
@@ -10,9 +11,9 @@ const phases: Record<string, [string, string]> = {
   sampling: ['Sampling', 'Pembacaan sensor berlangsung'], clean: ['Pembersihan', 'Pembersihan akhir chamber'], result: ['Hasil', 'Pengujian selesai'],
 }
 const statusDescriptions: Record<string, string> = {
-  AMAN: 'Respons gas di bawah ambang waspada firmware.',
-  WASPADA: 'Respons gas melewati ambang waspada. Perlu pemeriksaan lanjutan.',
-  BASI: 'Respons gas melewati ambang basi firmware. Perlu pemeriksaan lanjutan.',
+  AMAN: 'Model mengklasifikasikan Aman. Bukan jaminan keamanan pangan.',
+  WASPADA: 'Model mengklasifikasikan Waspada. Perlu pemeriksaan lanjutan.',
+  BASI: 'Model mengklasifikasikan Basi. Perlu pemeriksaan lanjutan.',
 }
 const format = (value: number | null | undefined, digits = 0) => value == null ? '−' : value.toLocaleString('id-ID', { maximumFractionDigits: digits })
 const time = (value: number | null | undefined) => value == null ? 'Belum ada data' : new Date(value).toLocaleTimeString('id-ID', { hour: '2-digit', minute: '2-digit', second: '2-digit' })
@@ -39,7 +40,7 @@ export default function App() {
   const enter = (delay = 0) => ({ initial: { opacity: 0.4, y: reduce ? 0 : 10 }, animate: { opacity: 1, y: 0 }, transition: { duration: 0.25, delay: reduce ? 0 : delay, ease } })
 
   useEffect(() => {
-    const client = mqtt.connect('ws://127.0.0.1:9001', { reconnectPeriod: 3000, connectTimeout: 5000 })
+    const client = mqtt.connect(brokerUrl, brokerOptions)
     client.on('connect', () => {
       setConnection('Terhubung')
       client.subscribe('mbg/sensor')
@@ -102,16 +103,16 @@ export default function App() {
             <div className="heading-meta"><span className="date-label">{new Date(now).toLocaleDateString('id-ID', { day: 'numeric', month: 'long', year: 'numeric' })}</span><span><Clock3 size={14}/> Sensor terakhir: {time(sensor?.receivedAt)}</span></div>
           </motion.div>
 
-          <AnimatePresence>{help && <motion.div id="data-help" className="notice help-notice" initial={{ opacity: 0 }} animate={{ opacity: 1 }} exit={{ opacity: 0 }}><CircleHelp size={19}/><p>VOC adalah respons relatif MQ135 dalam ADC, bukan TVOC atau ppm. Firmware saat ini memakai ambang lokal; probabilitas dan timer masih placeholder, bukan hasil model ML terverifikasi. Fase hanya mengikuti pesan yang diterima.</p><button className="text-button" onClick={() => setHelp(false)}>Tutup</button></motion.div>}</AnimatePresence>
+          <AnimatePresence>{help && <motion.div id="data-help" className="notice help-notice" initial={{ opacity: 0 }} animate={{ opacity: 1 }} exit={{ opacity: 0 }}><CircleHelp size={19}/><p>VOC adalah respons relatif MQ135 dalam ADC, bukan TVOC atau ppm. Hasil berasal dari worker dengan model data sintetis, belum tervalidasi untuk keamanan pangan. Perangkat berawalan SIM adalah simulasi. Timer hanya mencatat interval teramati.</p><button className="text-button" onClick={() => setHelp(false)}>Tutup</button></motion.div>}</AnimatePresence>
           {(!brokerOnline || messageError) && <div className="notice" role="status">{!brokerOnline ? <WifiOff size={18}/> : <CircleHelp size={18}/>}<p>{messageError ? 'Payload tidak valid diabaikan. Periksa format JSON dan device_id pengirim.' : connection === 'Terputus' ? 'Koneksi broker terputus. Mencoba terhubung kembali; data terakhir tetap ditampilkan.' : 'Menghubungkan ke broker lokal. Data sensor muncul setelah perangkat mengirim pesan.'}</p></div>}
 
           {view === 'overview' && <>
             <div className="overview-grid">
               <motion.section className="surface result-panel" aria-labelledby="result-heading" {...enter(0.04)}>
-                <div className="section-top"><h2 id="result-heading">Hasil pengujian terakhir</h2><span className="subtle-label"><ShieldCheck size={15}/> Klasifikasi lokal</span></div>
+                <div className="section-top"><h2 id="result-heading">Hasil pengujian terakhir</h2><span className="subtle-label"><ShieldCheck size={15}/> Klasifikasi worker ML</span></div>
                 <div className={`result-status ${result?.status.toLowerCase() ?? 'pending'}`}><span className="status-dot"/><strong>{result?.status ?? 'Menunggu hasil'}</strong></div>
                 <p className="result-description">{result ? statusDescriptions[result.status] : 'Mulai pengujian melalui tombol pada perangkat. Hasil muncul setelah sampling selesai.'}</p>
-                <div className="probability-section"><div className="section-top"><h3>Distribusi klasifikasi</h3><span className="placeholder-label">Placeholder firmware</span></div>
+                <div className="probability-section"><div className="section-top"><h3>Distribusi klasifikasi</h3><span className="placeholder-label">Model data sintetis</span></div>
                   <div className="probability-bars">{['Aman', 'Waspada', 'Basi'].map((label, i) => <div className="probability-item" key={label}><div><span>{label}</span><strong>{result?.probabilities ? `${format(result.probabilities[i], 1)}%` : 'Belum tersedia'}</strong></div><div className="probability-track"><motion.span className={`probability-fill probability-${i}`} initial={false} animate={{ scaleX: (result?.probabilities?.[i] ?? 0) / 100 }} transition={{ duration: reduce ? 0 : 0.25, ease }}/></div></div>)}</div>
                 </div>
                 <div className="phase-summary"><span className="phase-symbol"><Activity size={21}/></span><div><small>Fase terakhir diterima</small><strong>{phase?.[0] ?? 'Belum ada sesi'}</strong><p>{phase?.[1] ?? 'Menunggu data dari perangkat'}</p></div><span className="phase-label">{device?.phase ?? 'standby'}</span></div>
@@ -210,7 +211,7 @@ function SensorChart({ device, now, onExport }: { device?: Device; now: number; 
 }
 
 function SessionDetails({ device }: { device?: Device }) {
-  return <section className="surface details-panel"><div className="section-top"><h2>Detail pengujian</h2><Clock3 size={19}/></div><dl><div><dt>Jenis makanan</dt><dd>{device?.result?.food ?? 'Belum tersedia'}</dd></div><div><dt>Sejak dimasak</dt><dd>{duration(device?.result?.cooked)}</dd></div><div><dt>Timer dari payload</dt><dd>{device?.result?.danger == null ? 'Belum tersedia' : `${format(device.result.danger)} menit`}</dd></div><div><dt>Baseline VOC</dt><dd>{format(device?.sensor?.baseline)} ADC</dd></div><div><dt>Selisih VOC</dt><dd>{format(device?.sensor?.gasDelta)} ADC</dd></div></dl><p className="detail-note"><CircleHelp size={15}/> Probabilitas, timer, dan metadata makanan pada firmware saat ini masih placeholder. Bukan pengukuran keamanan pangan.</p></section>
+  return <section className="surface details-panel"><div className="section-top"><h2>Detail pengujian</h2><Clock3 size={19}/></div><dl><div><dt>Jenis makanan</dt><dd>{device?.result?.food ?? 'Belum tersedia'}</dd></div><div><dt>Sejak dimasak</dt><dd>{duration(device?.result?.cooked)}</dd></div><div><dt>Timer dari payload</dt><dd>{device?.result?.danger == null ? 'Belum tersedia' : `${format(device.result.danger)} menit`}</dd></div><div><dt>Baseline VOC</dt><dd>{format(device?.sensor?.baseline)} ADC</dd></div><div><dt>Selisih VOC</dt><dd>{format(device?.sensor?.gasDelta)} ADC</dd></div></dl><p className="detail-note"><CircleHelp size={15}/> Model memakai data sintetis. Timer hanya menghitung interval teramati; riwayat hilang saat worker restart. Bukan pengukuran keamanan pangan.</p></section>
 }
 
 function DeviceDetails({ device, fresh, brokerOnline, expanded = false }: { device?: Device; fresh: boolean; brokerOnline: boolean; expanded?: boolean }) {

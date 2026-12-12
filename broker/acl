@@ -1,0 +1,13 @@
+user mbg-device
+topic read mbg/hasil-ml
+topic write mbg/sensor
+topic write mbg/+/status
+
+user mbg-ml
+topic read mbg/sensor
+topic write mbg/hasil-ml
+
+user mbg-dashboard
+topic read mbg/sensor
+topic read mbg/hasil-ml
+topic read mbg/+/status

@@ -70,6 +70,9 @@ export function applyMessage(device: Device, topic: string, p: Record<string, un
   }
 
   const phase = text(p.session_state)
+  if (topic === 'mbg/hasil-ml' && p.inference_state === 'waiting_metadata') {
+    return { ...device, result: null }
+  }
   const gas = number(p.gas_current, 0, 4095)
   const baseline = number(p.gas_baseline, 0, 4095)
   const sample: Sample = {

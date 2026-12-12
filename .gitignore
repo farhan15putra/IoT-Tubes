@@ -50,6 +50,22 @@ Thumbs.db
 .env
 .env.local
 .env.*.local
+broker/runtime/
+firmware/config.h
+
+# Local documentation and AI tooling
+*.md
+*.mdx
+.agents/
+.claude/
+.cursor/
+.opencode/
+.impeccable/
+.playwright-mcp/
+skills-lock.json
+.cursorrules
+.cursorignore
+.github/copilot-instructions.md
 
 # Large files
 *.zip

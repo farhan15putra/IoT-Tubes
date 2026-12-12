@@ -1,37 +1,70 @@
-﻿import json, math, random, time
-from datetime import datetime, timezone
+import argparse
+import json
+import time
+import uuid
+from threading import Event
+
 import paho.mqtt.client as mqtt
 
-BROKER = "127.0.0.1"
-PORT = 1883
-DEVICE = "CH-2408-17"
-TOPIC = f"mbg/chamber/{DEVICE}/telemetry"
+from settings import connect, settings
 
-client = mqtt.Client(mqtt.CallbackAPIVersion.VERSION2, client_id="mbg-simulator")
-client.connect(BROKER, PORT, 60)
-client.loop_start()
-print(f"Publishing {TOPIC}; Ctrl+C to stop")
 
-gas, temp_food, temp_air, humidity, tvoc, minutes = 184.0, 31.8, 28.4, 62.1, 148.0, 138
-try:
-    while True:
-        gas += random.uniform(-3, 3)
-        temp_food += random.uniform(-0.15, 0.15)
-        temp_air += random.uniform(-0.08, 0.08)
-        humidity += random.uniform(-0.4, 0.4)
-        tvoc += random.uniform(-2, 2)
-        minutes += 5
-        payload = {
-            "device_id": DEVICE, "timestamp": datetime.now(timezone.utc).isoformat(),
-            "gas": round(gas, 2), "gas_baseline": 120.0,
-            "temp_food": round(temp_food, 2), "temp_air": round(temp_air, 2),
-            "humidity": round(humidity, 2), "tvoc": round(tvoc, 2),
-            "food_type": "ayam", "minutes_since_cooked": minutes,
-        }
-        client.publish(TOPIC, json.dumps(payload), qos=1)
-        print(payload)
-        time.sleep(5)
-except KeyboardInterrupt:
-    pass
-finally:
-    client.loop_stop(); client.disconnect()
+def main():
+    parser = argparse.ArgumentParser(description="Simulated firmware. Not real food measurements.")
+    parser.add_argument("--count", type=int, default=0, help="0 = keep running")
+    args = parser.parse_args()
+    if args.count < 0:
+        parser.error("--count must be >=0")
+    device = "SIM-MBG-001"
+    session = f"sim-{uuid.uuid4().hex}"
+    topic = f"mbg/{device}/status"
+    ready = Event()
+    client = mqtt.Client(mqtt.CallbackAPIVersion.VERSION2, client_id=f"mbg-simulator-{uuid.uuid4().hex[:8]}")
+    offline = json.dumps({"device_id": device, "status": "offline", "simulated": True})
+    client.will_set(topic, offline, qos=1, retain=True)
+
+    def on_connect(client, userdata, flags, reason_code, properties):
+        if reason_code.is_failure:
+            return
+        client.subscribe("mbg/hasil-ml", qos=1)
+        ready.set()
+
+    def on_message(client, userdata, message):
+        result = json.loads(message.payload)
+        if result.get("device_id") == device and result.get("session_id") == session:
+            print(f"Result received by simulated firmware: {result.get('status')}", flush=True)
+
+    client.on_connect = on_connect
+    client.on_message = on_message
+    connect(client, settings("device"))
+    client.loop_start()
+    start = time.monotonic()
+    try:
+        if not ready.wait(5):
+            raise RuntimeError("Simulator MQTT authentication timed out")
+        print(f"SIMULATION {device}, Ctrl+C to stop", flush=True)
+        index = 0
+        while not args.count or index < args.count:
+            uptime = int((time.monotonic() - start) * 1000)
+            heartbeat = {"device_id": device, "device_name": "SIMULASI, bukan hardware", "firmware_version": "simulator-v1", "status": "online", "uptime_ms": uptime, "simulated": True}
+            client.publish(topic, json.dumps(heartbeat), qos=1, retain=True).wait_for_publish(5)
+            gas = 180 + index % 20
+            payload = {"device_id": device, "session_id": session, "timestamp": uptime, "session_state": "sampling",
+                       "gas_baseline": 120, "gas_current": gas, "gas_delta": gas - 120,
+                       "temp_food": 31.8, "temp_air": 28.4, "humidity": 62.1,
+                       "food_type": "ayam", "minutes_since_cooked": 30 + uptime / 60000, "simulated": True}
+            client.publish("mbg/sensor", json.dumps(payload), qos=1).wait_for_publish(5)
+            print(f"Sensor sent: {index + 1}", flush=True)
+            index += 1
+            time.sleep(5)
+    except KeyboardInterrupt:
+        pass
+    finally:
+        if client.is_connected():
+            client.publish(topic, offline, qos=1, retain=True).wait_for_publish(5)
+        client.disconnect()
+        client.loop_stop()
+
+
+if __name__ == "__main__":
+    main()

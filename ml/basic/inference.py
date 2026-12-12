@@ -41,6 +41,8 @@ def compute_features(df: pd.DataFrame) -> pd.DataFrame:
     n = len(x)
     slopes_gas = [_slope(delta[max(0, i - 12):i + 1], mins[max(0, i - 12):i + 1]) for i in range(n)]
     danger_cumsum = (((x["temp_food_c"] >= 5) & (x["temp_food_c"] <= 60)).astype(int).cumsum() * SAMPLE_INTERVAL_MIN).to_numpy(float)
+    if "minutes_in_danger_zone" in x.columns:
+        danger_cumsum = x["minutes_in_danger_zone"].to_numpy(float)
 
     out = pd.DataFrame({
         "gas_delta": delta,
